@@ -1,0 +1,21 @@
+group:
+  # Sandbox receives shared settings through a PR to satisfy branch protections.
+  - files:
+      - source: .common
+        dest: .github
+      - source: .github/.phpstorm-metadata/winbinder.php
+        dest: .github/.phpstorm-metadata/winbinder.php
+      - source: img/artwork/Bearsampp-with-text-stroked.svg
+        dest: img/Bearsampp-logo.svg
+      - source: LICENSE
+        dest: LICENSE
+      - source: .editorconfig
+        dest: .editorconfig
+      - source: .gitattributes
+        dest: .gitattributes
+      - source: img/artwork/favicon.ico
+        dest: favicon.ico
+      - source: .snyk.yml
+        dest: .snyk.yml
+    repos: |
+      Bearsampp/sandbox

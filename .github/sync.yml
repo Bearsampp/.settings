@@ -76,28 +76,6 @@ group:
         Bearsampp/prerequisites
         Bearsampp/.teams
 
-
-  # All SANDBOX items go here
-  - files:
-      - source: .common
-        dest: .github
-      - source: .github/.phpstorm-metadata/winbinder.php
-        dest: .github/.phpstorm-metadata/winbinder.php
-      - source: img/artwork/Bearsampp-with-text-stroked.svg
-        dest: img/Bearsampp-logo.svg
-      - source: LICENSE
-        dest: LICENSE
-      - source: .editorconfig
-        dest: .editorconfig
-      - source: .gitattributes
-        dest: .gitattributes
-      - source: img/artwork/favicon.ico
-        dest: favicon.ico
-      - source: .snyk.yml
-        dest: .snyk.yml
-    repos: |
-        Bearsampp/sandbox
-
   # Things for modules ONLY!
   - files:
       - source: .releases/update-releases-properties.yml
