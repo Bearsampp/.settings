@@ -97,6 +97,91 @@ class WriteGuardTests(unittest.TestCase):
 
 
 class OutputSafetyTests(unittest.TestCase):
+    def test_changed_line_parser_tracks_new_side_hunk_lines(self):
+        self.assertEqual(
+            assistant.changed_lines_from_patch(
+                "@@ -8,3 +8,4 @@\n context before\n-old line\n+new line\n context after"
+            ),
+            {8, 9, 10},
+        )
+
+    def test_review_formatter_orders_findings_and_includes_actionable_details(self):
+        output = assistant.format_review_response(
+            {
+                "summary": "The PR updates request validation.",
+                "findings": [
+                    {
+                        "severity": "low",
+                        "title": "Missing edge-case handling",
+                        "path": "src/app.py",
+                        "line": 12,
+                        "impact": "An empty value is accepted unexpectedly.",
+                        "suggestion": "Reject empty input before processing.",
+                    },
+                    {
+                        "severity": "high",
+                        "title": "Validation is bypassed",
+                        "path": "src/app.py",
+                        "line": 10,
+                        "impact": "Invalid values reach the database.",
+                        "suggestion": "Run validation before writing.",
+                    },
+                ],
+            },
+            {"src/app.py": {10, 12}},
+        )
+        self.assertIn("## 🤖 PR Review", output)
+        self.assertIn("**Location:** `src/app.py` · line 10", output)
+        self.assertLess(output.index("High —"), output.index("Low —"))
+        self.assertIn("### Result: 2 actionable findings", output)
+
+    def test_review_formatter_rejects_findings_outside_the_pr_diff(self):
+        with self.assertRaisesRegex(ValueError, "line in the PR diff"):
+            assistant.format_review_response(
+                {
+                    "summary": "The PR changes a setting.",
+                    "findings": [
+                        {
+                            "severity": "high",
+                            "title": "Potential issue",
+                            "path": "src/app.py",
+                            "line": 99,
+                            "impact": "A failure could occur.",
+                            "suggestion": "Change the setting.",
+                        }
+                    ],
+                },
+                {"src/app.py": {10}},
+            )
+
+    def test_review_formatter_marks_empty_findings_as_clear(self):
+        output = assistant.format_review_response(
+            {"summary": "No issues were found in the changed code.", "findings": []},
+            {},
+        )
+        self.assertIn("✅ No actionable findings identified.", output)
+
+    @patch.object(
+        assistant,
+        "openrouter",
+        return_value=json.dumps(
+            {
+                "summary": "The PR updates input validation.",
+                "findings": [],
+            }
+        ),
+    )
+    def test_review_command_uses_structured_output(self, openrouter):
+        output = assistant.response_for(
+            "/review",
+            "PR context and diff",
+            changed_lines={"src/app.py": {10}},
+        )
+        self.assertIn("## 🤖 PR Review", output)
+        self.assertIn("No actionable findings identified.", output)
+        review_prompt = openrouter.call_args.args[0][1]["content"]
+        self.assertIn("only for concrete bugs", review_prompt)
+
     def test_json_response_accepts_fenced_json_only(self):
         self.assertEqual(
             assistant.parse_json_object('```json\n{"entry":"Added"}\n```'),
