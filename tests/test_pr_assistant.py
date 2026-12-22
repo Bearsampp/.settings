@@ -1,4 +1,6 @@
+import io
 import importlib.util
+import json
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -111,6 +113,85 @@ class OutputSafetyTests(unittest.TestCase):
 
     def test_mentions_are_neutralized_before_posting(self):
         self.assertEqual(assistant.sanitize_mentions("@here @user"), "@\u200bhere @\u200buser")
+
+    @patch.dict(
+        "os.environ",
+        {
+            "GITHUB_REPOSITORY": "Bearsampp/example",
+            "OPENROUTER_KEY": "test-key",
+        },
+    )
+    @patch.object(
+        assistant,
+        "urlopen",
+        side_effect=[
+            io.BytesIO(
+                json.dumps(
+                    {
+                        "model": "free-model-a",
+                        "choices": [
+                            {"message": {"content": ""}, "finish_reason": "length"}
+                        ],
+                    }
+                ).encode()
+            ),
+            io.BytesIO(
+                json.dumps(
+                    {
+                        "model": "free-model-b",
+                        "choices": [{"message": {"content": "Review result"}}],
+                    }
+                ).encode()
+            ),
+        ],
+    )
+    def test_retries_empty_openrouter_response(self, urlopen):
+        self.assertEqual(
+            assistant.openrouter([{"role": "user", "content": "Review"}]),
+            "Review result",
+        )
+        self.assertEqual(urlopen.call_count, 2)
+
+    @patch.dict(
+        "os.environ",
+        {
+            "GITHUB_REPOSITORY": "Bearsampp/example",
+            "OPENROUTER_KEY": "test-key",
+        },
+    )
+    @patch.object(
+        assistant,
+        "urlopen",
+        side_effect=[
+            io.BytesIO(
+                json.dumps(
+                    {
+                        "model": "free-model-a",
+                        "choices": [
+                            {"message": {"content": ""}, "finish_reason": "length"}
+                        ],
+                    }
+                ).encode()
+            ),
+            io.BytesIO(
+                json.dumps(
+                    {
+                        "model": "free-model-a",
+                        "choices": [
+                            {"message": {"content": ""}, "finish_reason": "length"}
+                        ],
+                    }
+                ).encode()
+            ),
+        ],
+    )
+    def test_reports_model_when_openrouter_is_empty_after_retry(self, urlopen):
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "empty assistant message after retry.*model=free-model-a.*finish_reason=length",
+        ):
+            assistant.openrouter([{"role": "user", "content": "Review"}])
+        self.assertEqual(urlopen.call_count, 2)
 
 
 if __name__ == "__main__":
