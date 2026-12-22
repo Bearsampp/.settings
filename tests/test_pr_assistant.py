@@ -105,6 +105,7 @@ class OutputSafetyTests(unittest.TestCase):
             {8, 9, 10},
         )
 
+    @patch.dict("os.environ", {"GITHUB_REPOSITORY": "Bearsampp/example"})
     def test_review_formatter_orders_findings_and_includes_actionable_details(self):
         output = assistant.format_review_response(
             {
@@ -129,16 +130,45 @@ class OutputSafetyTests(unittest.TestCase):
                 ],
             },
             {"src/app.py": {10, 12}},
+            {"head": {"sha": "abc123"}},
         )
-        self.assertIn("## 🤖 PR Review", output)
-        self.assertIn("**Location:** `src/app.py` · line 10", output)
+        self.assertIn("## PR Reviewer Guide 🔍", output)
+        self.assertIn("Estimated effort to review", output)
+        self.assertIn("2 🔵🔵⚪⚪⚪", output)
+        self.assertIn("No relevant tests", output)
+        self.assertIn("No security concerns identified", output)
+        self.assertIn("Recommended focus areas for review", output)
+        self.assertIn(
+            "https://github.com/Bearsampp/example/blob/abc123/src/app.py#L10",
+            output,
+        )
+        self.assertIn("Suggested fix", output)
         self.assertLess(output.index("High —"), output.index("Low —"))
-        self.assertIn("### Result: 2 actionable findings", output)
 
-    def test_review_formatter_rejects_more_than_five_findings(self):
-        with self.assertRaisesRegex(ValueError, "at most 5 findings"):
+    def test_review_formatter_allows_ten_findings_and_flags_tests_and_security(self):
+        findings = [
+            {
+                "severity": "medium",
+                "title": "SQL injection risk" if index == 0 else f"Issue {index}",
+                "path": "tests/test_app.py",
+                "line": index + 1,
+                "impact": "Unsafe query handling.",
+                "suggestion": "Use a parameterized query.",
+            }
+            for index in range(10)
+        ]
+        output = assistant.format_review_response(
+            {"summary": "The PR adds a database helper.", "findings": findings},
+            {"tests/test_app.py": set(range(1, 11))},
+        )
+        self.assertEqual(output.count("<details>"), 10)
+        self.assertIn("Relevant tests</strong>: Yes", output)
+        self.assertIn("Security concerns</strong>", output)
+
+    def test_review_formatter_rejects_more_than_ten_findings(self):
+        with self.assertRaisesRegex(ValueError, "at most 10 findings"):
             assistant.format_review_response(
-                {"summary": "The PR changes validation.", "findings": [{}] * 6},
+                {"summary": "The PR changes validation.", "findings": [{}] * 11},
                 {},
             )
 
@@ -166,7 +196,7 @@ class OutputSafetyTests(unittest.TestCase):
             {"summary": "No issues were found in the changed code.", "findings": []},
             {},
         )
-        self.assertIn("✅ No actionable findings identified.", output)
+        self.assertIn("No major issues detected", output)
 
     @patch.object(
         assistant,
@@ -184,11 +214,11 @@ class OutputSafetyTests(unittest.TestCase):
             "PR context and diff",
             changed_lines={"src/app.py": {10}},
         )
-        self.assertIn("## 🤖 PR Review", output)
-        self.assertIn("No actionable findings identified.", output)
+        self.assertIn("## PR Reviewer Guide 🔍", output)
+        self.assertIn("No major issues detected", output)
         review_prompt = openrouter.call_args.args[0][1]["content"]
         self.assertIn("only for concrete bugs", review_prompt)
-        self.assertIn("at most 5 findings", review_prompt)
+        self.assertIn("at most 10 findings", review_prompt)
         self.assertEqual(openrouter.call_args.kwargs["max_tokens"], 4000)
 
     def test_json_response_accepts_fenced_json_only(self):
