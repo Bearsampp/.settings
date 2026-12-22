@@ -135,6 +135,13 @@ class OutputSafetyTests(unittest.TestCase):
         self.assertLess(output.index("High —"), output.index("Low —"))
         self.assertIn("### Result: 2 actionable findings", output)
 
+    def test_review_formatter_rejects_more_than_five_findings(self):
+        with self.assertRaisesRegex(ValueError, "at most 5 findings"):
+            assistant.format_review_response(
+                {"summary": "The PR changes validation.", "findings": [{}] * 6},
+                {},
+            )
+
     def test_review_formatter_rejects_findings_outside_the_pr_diff(self):
         with self.assertRaisesRegex(ValueError, "line in the PR diff"):
             assistant.format_review_response(
@@ -181,6 +188,8 @@ class OutputSafetyTests(unittest.TestCase):
         self.assertIn("No actionable findings identified.", output)
         review_prompt = openrouter.call_args.args[0][1]["content"]
         self.assertIn("only for concrete bugs", review_prompt)
+        self.assertIn("at most 5 findings", review_prompt)
+        self.assertEqual(openrouter.call_args.kwargs["max_tokens"], 4000)
 
     def test_json_response_accepts_fenced_json_only(self):
         self.assertEqual(
@@ -231,11 +240,19 @@ class OutputSafetyTests(unittest.TestCase):
         ],
     )
     def test_retries_empty_openrouter_response(self, urlopen):
-        self.assertEqual(
-            assistant.openrouter([{"role": "user", "content": "Review"}]),
-            "Review result",
-        )
+        messages = [{"role": "user", "content": "Review"}]
+        self.assertEqual(assistant.openrouter(messages), "Review result")
         self.assertEqual(urlopen.call_count, 2)
+        self.assertEqual(messages, [{"role": "user", "content": "Review"}])
+        first = json.loads(urlopen.call_args_list[0].args[0].data)
+        second = json.loads(urlopen.call_args_list[1].args[0].data)
+        self.assertEqual(first["max_tokens"], 2200)
+        self.assertEqual(second["max_tokens"], 4400)
+        self.assertEqual(len(second["messages"]), 2)
+        self.assertIn("concise final answer", second["messages"][-1]["content"])
+        self.assertGreater(
+            second["reasoning"]["max_tokens"], first["reasoning"]["max_tokens"]
+        )
 
     @patch.dict(
         "os.environ",
