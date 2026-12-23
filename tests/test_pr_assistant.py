@@ -914,6 +914,133 @@ class ImproveAndDescribeTests(unittest.TestCase):
         self.assertTrue(openrouter.call_args.kwargs["expect_json"])
 
 
+class ValidationRecoveryTests(unittest.TestCase):
+    @patch.object(assistant, "openrouter")
+    def test_review_drops_invalid_findings_and_keeps_valid(self, openrouter):
+        openrouter.return_value = json.dumps(
+            {
+                "summary": "Found issues.",
+                "findings": [
+                    {
+                        "severity": "high",
+                        "title": "Valid issue",
+                        "path": "src/app.py",
+                        "line": 10,
+                        "impact": "Breaks input handling.",
+                        "suggestion": "Fix the check.",
+                    },
+                    {
+                        "severity": "medium",
+                        "title": "Bad line finding",
+                        "path": "src/app.py",
+                        "line": 99,
+                        "impact": "Not in the diff.",
+                        "suggestion": "Fix it.",
+                    },
+                ],
+                "resolved": [],
+            }
+        )
+        body, state = assistant.generate_response(
+            "/review",
+            "PR context",
+            "",
+            {"src/app.py": {10}},
+            {"head": {"sha": "abc123"}},
+        )
+        self.assertEqual(openrouter.call_count, 1)
+        self.assertIn("Valid issue", body)
+        self.assertNotIn("Bad line finding", body)
+        self.assertEqual(len(state["open"]), 1)
+        self.assertEqual(state["open"][0]["title"], "Valid issue")
+
+    @patch.object(assistant, "openrouter")
+    def test_review_retries_when_all_findings_are_outside_the_diff(
+        self, openrouter
+    ):
+        invalid = {
+            "summary": "Found an issue.",
+            "findings": [
+                {
+                    "severity": "high",
+                    "title": "Wrong location",
+                    "path": "src/app.py",
+                    "line": 99,
+                    "impact": "Not in the diff.",
+                    "suggestion": "Fix it.",
+                }
+            ],
+            "resolved": [],
+        }
+        valid = {
+            "summary": "Found the issue at the changed line.",
+            "findings": [
+                {
+                    "severity": "high",
+                    "title": "Corrected location",
+                    "path": "src/app.py",
+                    "line": 10,
+                    "impact": "Breaks input handling.",
+                    "suggestion": "Fix the check.",
+                }
+            ],
+            "resolved": [],
+        }
+        openrouter.side_effect = [json.dumps(invalid), json.dumps(valid)]
+        body, state = assistant.generate_response(
+            "/review",
+            "PR context",
+            "",
+            {"src/app.py": {10}},
+            {"head": {"sha": "abc123"}},
+        )
+        self.assertEqual(openrouter.call_count, 2)
+        retry_messages = openrouter.call_args_list[1].args[0]
+        self.assertEqual(len(retry_messages), 4)
+        self.assertEqual(retry_messages[2]["role"], "assistant")
+        self.assertIn("failed validation", retry_messages[3]["content"])
+        self.assertIn("Corrected location", body)
+        self.assertEqual(state["open"][0]["title"], "Corrected location")
+
+    @patch.object(assistant, "openrouter")
+    def test_improve_drops_invalid_suggestions_and_keeps_valid(self, openrouter):
+        openrouter.return_value = json.dumps(
+            {
+                "suggestions": [
+                    {
+                        "category": "Reliability",
+                        "title": "Valid suggestion",
+                        "path": "src/app.py",
+                        "line": 10,
+                        "impact": "Avoids a failure.",
+                        "score": 7,
+                    },
+                    {
+                        "category": "Reliability",
+                        "title": "Invalid suggestion",
+                        "path": "src/app.py",
+                        "line": 99,
+                        "impact": "Not in the diff.",
+                        "score": 7,
+                    },
+                ],
+                "resolved": [],
+            }
+        )
+        body, state = assistant.generate_response(
+            "/improve",
+            "PR context",
+            "",
+            {"src/app.py": {10}},
+            {"head": {"sha": "abc123"}},
+        )
+        self.assertEqual(openrouter.call_count, 1)
+        self.assertIn("Valid suggestion", body)
+        self.assertNotIn("Invalid suggestion", body)
+        self.assertEqual(len(state["open"]), 1)
+        self.assertEqual(state["open"][0]["title"], "Valid suggestion")
+
+
 class CommentHandlingTests(unittest.TestCase):
     def test_review_and_agentic_review_share_canonical_marker(self):
         self.assertEqual(
