@@ -118,6 +118,78 @@ class OutputSafetyTests(unittest.TestCase):
         )
 
     @patch.dict("os.environ", {"GITHUB_REPOSITORY": "Bearsampp/example"})
+    def test_review_finding_line_snaps_to_matching_diff_line_text(self):
+        patch = (
+            "@@ -0,0 +1,5 @@\n"
+            "+# comment\n"
+            "+SSLCipherSuite ALL:+EXP:+eNULL\n"
+            "+# more\n"
+            '+SSLCertificateKeyFile "${BEARSAMPP_LIN_PATH}/ssl/localhost.pub"\n'
+            "+# end"
+        )
+        changed = assistant.DiffLines(
+            {"httpd-ssl.conf": assistant.changed_lines_from_patch(patch)},
+            line_texts={
+                "httpd-ssl.conf": assistant.changed_line_texts_from_patch(patch)
+            },
+        )
+        output = assistant.format_review_response(
+            {
+                "summary": "The SSL config has issues.",
+                "findings": [
+                    {
+                        "severity": "high",
+                        "title": "Key points to a public key",
+                        "path": "httpd-ssl.conf",
+                        "line": 99,
+                        "line_text": (
+                            '+SSLCertificateKeyFile '
+                            '"${BEARSAMPP_LIN_PATH}/ssl/localhost.pub"'
+                        ),
+                        "impact": "TLS fails to start.",
+                        "suggestion": "Use the .key file.",
+                    },
+                    {
+                        "severity": "medium",
+                        "title": "Weak cipher suite",
+                        "path": "httpd-ssl.conf",
+                        "line": 4,
+                        "line_text": "SSLCipherSuite ALL:+EXP:+eNULL",
+                        "impact": "Weak ciphers are enabled.",
+                        "suggestion": "Remove EXP and eNULL.",
+                    },
+                ],
+            },
+            changed,
+            {"head": {"sha": "abc123"}},
+        )
+        self.assertIn("httpd-ssl.conf#L4", output)
+        self.assertIn("httpd-ssl.conf#L2", output)
+        self.assertIn("<code>httpd-ssl.conf:4</code>", output)
+        self.assertIn("<code>httpd-ssl.conf:2</code>", output)
+
+    def test_improve_suggestion_line_snaps_to_matching_diff_line_text(self):
+        changed = assistant.DiffLines(
+            {"src/app.py": {10, 11}},
+            line_texts={
+                "src/app.py": {10: "old line", 11: "dangerous_call(user_input)"}
+            },
+        )
+        suggestion = assistant.validate_improve_suggestion(
+            {
+                "category": "Security",
+                "title": "Validate input",
+                "path": "src/app.py",
+                "line": 99,
+                "line_text": "dangerous_call(user_input)",
+                "impact": "User input reaches a dangerous call.",
+                "score": 9,
+            },
+            changed,
+        )
+        self.assertEqual(suggestion["line"], 11)
+
+    @patch.dict("os.environ", {"GITHUB_REPOSITORY": "Bearsampp/example"})
     def test_review_formatter_orders_findings_and_includes_actionable_details(self):
         output = assistant.format_review_response(
             {
@@ -272,6 +344,10 @@ class OutputSafetyTests(unittest.TestCase):
         self.assertIn("### bin/archived/httpd-ssl.conf", context)
         self.assertIn("+SSLCertificateKeyFile localhost.pub", context)
         self.assertEqual(changed_lines["bin/archived/httpd-ssl.conf"], {1})
+        self.assertEqual(
+            changed_lines.line_texts["bin/archived/httpd-ssl.conf"][1],
+            "SSLCertificateKeyFile localhost.pub",
+        )
 
     @patch.dict("os.environ", {"GITHUB_REPOSITORY": "Bearsampp/example"})
     @patch.object(assistant, "api_request")
@@ -322,6 +398,8 @@ class OutputSafetyTests(unittest.TestCase):
         self.assertIn("medium-severity", review_prompt)
         self.assertIn("`security_concerns`", review_prompt)
         self.assertIn("`resolved`", review_prompt)
+        self.assertIn("`line_text`", review_prompt)
+        self.assertIn("merge readiness", review_prompt)
         self.assertEqual(openrouter.call_args.kwargs["max_tokens"], 4000)
         self.assertTrue(openrouter.call_args.kwargs["expect_json"])
 
@@ -803,6 +881,7 @@ class ImproveAndDescribeTests(unittest.TestCase):
         prompt = openrouter.call_args.args[0][1]["content"]
         self.assertIn("up to 10 concrete improvements", prompt)
         self.assertIn("`score_why`", prompt)
+        self.assertIn("`line_text`", prompt)
         self.assertIn("`resolved`", prompt)
         self.assertTrue(openrouter.call_args.kwargs["expect_json"])
 
