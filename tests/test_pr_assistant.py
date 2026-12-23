@@ -243,6 +243,60 @@ class OutputSafetyTests(unittest.TestCase):
         )
         self.assertIn("No major issues detected", output)
 
+    @patch.dict("os.environ", {"GITHUB_REPOSITORY": "Bearsampp/example"})
+    @patch.object(assistant, "api_request")
+    def test_pr_context_caps_huge_files_but_keeps_later_files(self, api_request):
+        api_request.return_value = [
+            {
+                "filename": "big.conf",
+                "status": "modified",
+                "additions": 1,
+                "deletions": 0,
+                "patch": "@@ -1 +1 @@\n+" + "x" * 30000,
+            },
+            {
+                "filename": "bin/archived/httpd-ssl.conf",
+                "status": "added",
+                "additions": 1,
+                "deletions": 0,
+                "patch": (
+                    "@@ -0,0 +1,1 @@\n"
+                    "+SSLCertificateKeyFile localhost.pub"
+                ),
+            },
+        ]
+        context, changed_lines = assistant.pull_request_context(
+            {"number": 5, "title": "T", "body": "B", "user": {"login": "u"}}
+        )
+        self.assertIn("[Patch truncated at the per-file context limit.]", context)
+        self.assertIn("### bin/archived/httpd-ssl.conf", context)
+        self.assertIn("+SSLCertificateKeyFile localhost.pub", context)
+        self.assertEqual(changed_lines["bin/archived/httpd-ssl.conf"], {1})
+
+    @patch.dict("os.environ", {"GITHUB_REPOSITORY": "Bearsampp/example"})
+    @patch.object(assistant, "api_request")
+    def test_pr_context_global_limit_lists_omitted_files(self, api_request):
+        api_request.return_value = [
+            {
+                "filename": f"file{index}.conf",
+                "status": "modified",
+                "additions": 1,
+                "deletions": 0,
+                "patch": "@@ -1 +1 @@\n+" + "x" * 24000,
+            }
+            for index in range(6)
+        ]
+        context, changed_lines = assistant.pull_request_context(
+            {"number": 5, "title": "T", "body": "B", "user": {"login": "u"}}
+        )
+        self.assertIn(
+            "[Diff truncated at the assistant context limit; remaining files: "
+            "file4.conf, file5.conf]",
+            context,
+        )
+        self.assertNotIn("### file5.conf", context)
+        self.assertIn("file5.conf", changed_lines)
+
     @patch.object(
         assistant,
         "openrouter",
