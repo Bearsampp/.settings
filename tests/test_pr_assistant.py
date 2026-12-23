@@ -269,14 +269,23 @@ class OutputSafetyTests(unittest.TestCase):
         self.assertIn("`security_concerns`", review_prompt)
         self.assertIn("`resolved`", review_prompt)
         self.assertEqual(openrouter.call_args.kwargs["max_tokens"], 4000)
+        self.assertTrue(openrouter.call_args.kwargs["expect_json"])
 
-    def test_json_response_accepts_fenced_json_only(self):
+    def test_json_response_accepts_fenced_or_embedded_json(self):
         self.assertEqual(
             assistant.parse_json_object('```json\n{"entry":"Added"}\n```'),
             {"entry": "Added"},
         )
+        self.assertEqual(
+            assistant.parse_json_object(
+                'Here is the result:\n{"entry":"Added","count":2}\nDone.'
+            ),
+            {"entry": "Added", "count": 2},
+        )
         with self.assertRaises(ValueError):
             assistant.parse_json_object('["not", "an object"]')
+        with self.assertRaises(ValueError):
+            assistant.parse_json_object("No JSON object at all.")
 
     @patch.object(assistant, "openrouter")
     def test_ask_requires_a_question(self, openrouter):
@@ -741,6 +750,7 @@ class ImproveAndDescribeTests(unittest.TestCase):
         self.assertIn("up to 10 concrete improvements", prompt)
         self.assertIn("`score_why`", prompt)
         self.assertIn("`resolved`", prompt)
+        self.assertTrue(openrouter.call_args.kwargs["expect_json"])
 
     def test_improve_prompt_includes_previous_suggestions_and_diff(self):
         prompt = assistant.improve_prompt(
@@ -847,6 +857,7 @@ class ImproveAndDescribeTests(unittest.TestCase):
         prompt = openrouter.call_args.args[0][1]["content"]
         self.assertIn("Qodo-style PR description", prompt)
         self.assertIn("`walkthrough`", prompt)
+        self.assertTrue(openrouter.call_args.kwargs["expect_json"])
 
 
 class CommentHandlingTests(unittest.TestCase):
@@ -1162,6 +1173,92 @@ class OpenRouterReliabilityTests(unittest.TestCase):
         self.assertGreater(
             second["reasoning"]["max_tokens"], first["reasoning"]["max_tokens"]
         )
+
+    @patch.dict(
+        "os.environ",
+        {
+            "GITHUB_REPOSITORY": "Bearsampp/example",
+            "OPENROUTER_KEY": "test-key",
+            "OPENROUTER_FALLBACK_MODELS": "custom/fallback:free",
+        },
+    )
+    @patch.object(
+        assistant,
+        "urlopen",
+        side_effect=[
+            openrouter_response("Not JSON, just prose.", "primary-model"),
+            openrouter_response('{"ok": true}', "primary-model"),
+        ],
+    )
+    def test_retries_invalid_json_response(self, urlopen):
+        result = assistant.openrouter(
+            [{"role": "user", "content": "Return JSON"}],
+            max_tokens=1000,
+            expect_json=True,
+        )
+        self.assertEqual(result, '{"ok": true}')
+        self.assertEqual(urlopen.call_count, 2)
+        second = json.loads(urlopen.call_args_list[1].args[0].data)
+        self.assertEqual(len(second["messages"]), 2)
+        self.assertIn("usable JSON object", second["messages"][-1]["content"])
+
+    @patch.dict(
+        "os.environ",
+        {
+            "GITHUB_REPOSITORY": "Bearsampp/example",
+            "OPENROUTER_KEY": "test-key",
+            "OPENROUTER_FALLBACK_MODELS": "custom/fallback:free",
+        },
+    )
+    @patch.object(
+        assistant,
+        "urlopen",
+        side_effect=[
+            openrouter_response("Not JSON, just prose.", "primary-model"),
+            openrouter_response("Still not JSON.", "primary-model"),
+            openrouter_response('{"ok": true}', "custom/fallback:free"),
+        ],
+    )
+    def test_falls_back_to_next_model_on_invalid_json(self, urlopen):
+        result = assistant.openrouter(
+            [{"role": "user", "content": "Return JSON"}],
+            max_tokens=1000,
+            expect_json=True,
+        )
+        self.assertEqual(result, '{"ok": true}')
+        self.assertEqual(urlopen.call_count, 3)
+        third = json.loads(urlopen.call_args_list[2].args[0].data)
+        self.assertEqual(third["model"], "custom/fallback:free")
+        self.assertEqual(len(third["messages"]), 2)
+        self.assertIn("usable JSON object", third["messages"][-1]["content"])
+
+    @patch.dict(
+        "os.environ",
+        {
+            "GITHUB_REPOSITORY": "Bearsampp/example",
+            "OPENROUTER_KEY": "test-key",
+            "OPENROUTER_FALLBACK_MODELS": "none",
+        },
+    )
+    @patch.object(
+        assistant,
+        "urlopen",
+        side_effect=[
+            openrouter_response("Not JSON, just prose.", "primary-model"),
+            openrouter_response("Still not JSON.", "primary-model"),
+        ],
+    )
+    def test_reports_invalid_json_after_retry(self, urlopen):
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "invalid JSON after retries.*model=primary-model.*not JSON",
+        ):
+            assistant.openrouter(
+                [{"role": "user", "content": "Return JSON"}],
+                max_tokens=1000,
+                expect_json=True,
+            )
+        self.assertEqual(urlopen.call_count, 2)
 
     @patch.dict(
         "os.environ",
